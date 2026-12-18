@@ -2,19 +2,23 @@
 
 - **Forge App ID:** `ari:cloud:ecosystem::app/5bfac7e2-570c-41c7-9646-842b019629cf`
 - **Developer Space:** `ForgeScope Lab` (`15e24428-23ac-4ab0-bd87-0860ec6650c9`)
-- **Environment:** `production` (Version `2.0.0`)
+- **Environment:** `production` (Version `2.0.0`, Installation ID `16b8e905-ddf8-48e8-ade5-4117f7c85bce`, Status `Up-to-date`)
 - **Target Jira Cloud Site:** `https://triwahyu614.atlassian.net`
-- **Live Test Project (`GET /rest/api/3/project/search`):** `FSG` (`https://triwahyu614.atlassian.net/jira/software/projects/FSG/boards`)
+- **Live Test Project:** `FSG` (`https://triwahyu614.atlassian.net/jira/software/projects/FSG/apps/5bfac7e2-570c-41c7-9646-842b019629cf/d51c6f13-2d0c-4eb8-9c07-a3d8641b21ac`)
+- **Live Jira UI Verification (`verify-live` + demo walkthrough):**
+  - Initial `Compliance Score: 30 / 100` (`CRITICAL`, `5` broad principal grants)
+  - `Seed Realistic Drift Scenario` created live Jira drift tickets (`FSG-1`, `FSG-2`, `FSG-3`; plus `FSG-5..FSG-7`, `FSG-9..FSG-11`, `FSG-13..FSG-15`), dropping score to `5 / 100`
+  - `Execute Guarded Remediation` labeled drift tickets (`forgescope-remediated`), created live mitigation plan tickets (`FSG-4`, `FSG-8`, `FSG-12`, `FSG-16`), wrote immutable `@forge/kvs` audit ledger entries, and restored score to `30 / 100`
+  - Zero `401`/`403` OAuth scope errors across `read:jira-work`, `write:jira-work`, `read:jira-user`, and `storage:app`
 - **Jira REST API v3 Verification:** `GET /rest/api/3/myself` (`HTTP 200`), `GET /rest/api/3/project/FSG/permissionscheme?expand=permissions` (`HTTP 200`), `POST /rest/api/3/search/jql` (`HTTP 200`)
 - **Production Webtrigger (`forgescope-mcp-bridge`):** `https://5bfac7e2-570c-41c7-9646-842b019629cf.hello.atlassian-dev.net/x1/fluJDmr_ntK3z2l2nEreYZuvBqk` *(Bearer token protected via Forge KVS `kvs.getSecret`)*
-- **Distribution Status:** `Sharing with anyone` enabled in Atlassian Developer Console (`https://developer.atlassian.com/console/myapps/5bfac7e2-570c-41c7-9646-842b019629cf/manage/distribution`)
-- **Captured Installation Link (from Console):**
-  `https://developer.atlassian.com/console/install/5bfac7e2-570c-41c7-9646-842b019629cf?signature=AYABeH5f4E1ql4WEz4FUxfOuY%2B0AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB80jOFe4UKMPQxElU1tY1TAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDLS3Z4YUylKlipk0yAIBEIA7R1xpy5diUqmtKveE%2FwTwVIbqO%2F84TvYs1PeweC9YAoKvPCAVAI%2FLNOXFlJIp7dughlPitKyGnnAq8SEAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGrAmLB099d4wBHmL%2FHWf%2BKAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM6t4g8n0PnvTCePqiAgEQgDseYFyXm48Kh%2BJZGJ8AXxEFkq2Q5ufyp%2BWHbvMviGsMfepNfLR3F8%2BORy%2B7I5XTCOSwfyVaZ8crp4C2wAAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAWnuHWo25s54ADjBSQxlJTMAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAwuSIm%2BByHqwSrF8o0CARCAO3%2B4wqbXahs39%2FkhdsIRTNRLaNflNJuLIo%2BR%2BITEf%2FveaFSj4bBNNYbXnzOoVlSPW1FdlIy2XlrJubkcAgAAAAAMAAAQAAAAAAAAAAAAAAAAACrkKGgWOG3P%2FieKzSxB%2F2j%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADLMATYhyN9BB0neE76jkH0t51YCxgA4KePAFs%2FOUFA7duLWgiIijVurQ8yEyqv2solQev6Y2bYZofloIxWmUXjJVs4%3D&product=bitbucket`
-  > *Note:* Refresh/copy from the `Jira` option in the Developer Console `Installation link` product selector so judges receive `&product=jira`.
+- **Distribution Status:** `Sharing with anyone` enabled in Atlassian Developer Console (`https://developer.atlassian.com/console/myapps/5bfac7e2-570c-41c7-9646-842b019629cf/manage/distribution`, `Jira` product target selected)
+- **Official Jira Forge Installation Link (`&product=jira`):**
+  `https://developer.atlassian.com/console/install/5bfac7e2-570c-41c7-9646-842b019629cf?signature=AYABeNMKme3op%2BGIY2R3Yq2Gi%2BoAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBO%2BvPDQTUBEuTE5DGQZ3juwAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDB8eeW5mied4lt81nwIBEIA7hgMUuPyeJxTyG6Vm5UiRdMxNGuTyD3o8hN7mq4WCKiloWhbvsL3RPFJUxTY8weBI3FLZe5FdUWltIQ8AB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHdfU3pUc0Bfsh3V8FiEl04AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMTJ5YG3rAqTTxOs5QAgEQgDv7IPpUZZ3eeKOWjjOP3uIZj%2FwkSe%2Bs4sdHxI9%2Bxf8FODWB%2BgUsksUEQnOBTBfpShrJVZCjFNMS2WrtpQAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAc1yNr60Mi2byGtRSduDpgoAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAy6SRD2J79Knij855MCARCAO1jNxt%2BzXOtQEM%2F1V5sMC2MX%2F1KE1ucfmocy4BMxN9gOsoZVETJn94HIRCF%2BMQOMzq%2FieJot%2BV4kvaD4AgAAAAAMAAAQAAAAAAAAAAAAAAAAAB32zL3prO1w5wxYoO3fAyr%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJnkuXQxSm8yMKBu%2F3aOq%2FnxLOzwaGy4%2FhJnHHyVtfhh9%2BNoC3FE5swHWxxu%2Fgk5Ag0dHcrbS%2FMM1CIYnlinfMpiGo%3D&product=jira`
 
 ## Verification Gates
 - `forge lint`: **0 errors** (`1` future-deprecation notice for `app.rovo` before Jan 2027)
-- `forge deploy --environment production --non-interactive`: **SUCCESS (`Deployed`)**
-- `forge install --environment production --site triwahyu614.atlassian.net --product jira --confirm-scopes --non-interactive`: **SUCCESS (`Install in Jira complete!`)**
+- `forge deploy --environment production --non-interactive`: **SUCCESS (`Deployed`, v2.0.0)**
+- `forge install --environment production --site triwahyu614.atlassian.net --product jira --confirm-scopes --non-interactive`: **SUCCESS (`Up-to-date`)**
 - `npm test` (`Vitest`): **11/11 passed (3 test files)**
 - `python _codegeist_runner.py secret-scan`: **`TOTAL_LEAKS: 0`**

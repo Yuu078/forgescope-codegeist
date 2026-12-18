@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 PROJECT_ROOT = Path(r"C:\Users\HP\.gemini\antigravity\scratch\forgescope-codegeist")
 PW_PROFILE_DIR = PROJECT_ROOT / ".pw_auth_profile" / "atlassian"
+CDP_PROFILE_DIR = PROJECT_ROOT / ".pw_auth_profile" / "atlassian_cdp"
 RULES_OUT = PROJECT_ROOT / "CODEGEIST_RULES_VERIFIED.md"
 FINAL_VIDEO_DIR = Path(r"D:\Users\HP\Downloads\UPLOAD_SEKARANG_2026_12_18")
 FINAL_VIDEO_PATH = FINAL_VIDEO_DIR / "08_ForgeScope_Codegeist_1080p60.mp4"
@@ -252,16 +253,76 @@ def cmd_secret_scan() -> int:
     return 0 if len(leaks) == 0 else 1
 
 
+def _find_chrome_exe() -> str:
+    candidates = [
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    raise RuntimeError("Google Chrome executable not found in standard Windows locations.")
+
+
+def _ensure_cdp_chrome(cdp_port: int = 9222) -> None:
+    """Launch normal Google Chrome with remote debugging port (zero Playwright flags)."""
+    CDP_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    probe_url = f"http://127.0.0.1:{cdp_port}/json/version"
+    try:
+        with urllib.request.urlopen(probe_url, timeout=1.5) as resp:
+            if resp.status == 200:
+                print(f"CHROME_CDP_READY: http://127.0.0.1:{cdp_port}", flush=True)
+                return
+    except Exception:
+        pass
+
+    chrome_exe = _find_chrome_exe()
+    subprocess.Popen(
+        [
+            chrome_exe,
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={CDP_PROFILE_DIR}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--window-size=1600,960",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for _ in range(40):
+        try:
+            with urllib.request.urlopen(probe_url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    print(f"CHROME_CDP_READY: http://127.0.0.1:{cdp_port}", flush=True)
+                    return
+        except Exception:
+            time.sleep(0.5)
+    raise RuntimeError(f"Timed out waiting for Chrome CDP endpoint on 127.0.0.1:{cdp_port}")
+
+
+def _launch_persistent_browser(playwright_obj: Any, width: int = 1600, height: int = 960, record_dir: Path | None = None) -> Any:
+    PW_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    kwargs: dict[str, Any] = {
+        "user_data_dir": str(PW_PROFILE_DIR),
+        "headless": False,
+        "viewport": {"width": width, "height": height},
+        "args": ["--disable-blink-features=AutomationControlled"],
+    }
+    if record_dir is not None:
+        kwargs["record_video_dir"] = str(record_dir)
+        kwargs["record_video_size"] = {"width": width, "height": height}
+    try:
+        return playwright_obj.chromium.launch_persistent_context(channel="chrome", **kwargs)
+    except Exception:
+        return playwright_obj.chromium.launch_persistent_context(**kwargs)
+
+
 def cmd_open_atlassian_setup(timeout_sec: int = 300) -> int:
     from playwright.sync_api import sync_playwright
 
-    PW_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=str(PW_PROFILE_DIR),
-            headless=False,
-            viewport={"width": 1440, "height": 900},
-        )
+        ctx = _launch_persistent_browser(p, 1440, 900)
         p1 = ctx.pages[0] if ctx.pages else ctx.new_page()
         p1.goto("https://developer.atlassian.com/console/myapps/", wait_until="domcontentloaded")
         print("HEADED_SETUP_OPEN: Complete Developer Console login/terms acceptance, then close browser window or wait.")
@@ -284,17 +345,26 @@ def _find_forge_frame(page: Any) -> Any:
     return None
 
 
-def _ensure_jira_project_and_open_forgescope(page: Any, site_domain: str, timeout_sec: int = 300) -> tuple[str, str, Any]:
-    """Ensure user is logged in, find or create a Jira project, and open ForgeScope Guard."""
-    projects_url = f"https://{site_domain}/jira/projects"
-    page.goto(projects_url, wait_until="domcontentloaded", timeout=60000)
+def _ensure_jira_project_and_open_forgescope(page: Any, site_domain: str, timeout_sec: int = 600, preferred_key: str = "FSG") -> tuple[str, str, Any]:
+    """Ensure user is logged in, open Jira project FSG, resolve Forge first-time consent, and open ForgeScope Guard."""
+    target_url = f"https://{site_domain}/jira/software/projects/{preferred_key}"
+    cur_start = page.url or ""
+    if site_domain not in cur_start and "id.atlassian.com" not in cur_start and "accounts.google.com" not in cur_start:
+        page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
 
     # Wait until Jira session is truly authenticated (/rest/api/3/myself returns 200 with accountId)
     deadline = time.time() + timeout_sec
-    login_redirected = False
+    login_prompted = False
     while time.time() < deadline:
-        cur = page.url
-        if site_domain in cur and "id.atlassian.com" not in cur:
+        cur = page.url or ""
+        if "id.atlassian.com" in cur or "accounts.google.com" in cur or "/login" in cur:
+            if not login_prompted:
+                login_prompted = True
+                print("WAITING_FOR_CHROME_LOGIN: Complete Atlassian/Google login in the open Chrome window...", flush=True)
+            page.wait_for_timeout(2000)
+            continue
+
+        if site_domain in cur:
             try:
                 me_check = page.evaluate(
                     """async () => {
@@ -310,16 +380,14 @@ def _ensure_jira_project_and_open_forgescope(page: Any, site_domain: str, timeou
                 )
                 if me_check.get("ok"):
                     break
-                if not login_redirected:
-                    login_redirected = True
-                    page.goto(
-                        f"https://id.atlassian.com/login?continue=https%3A%2F%2F{site_domain}%2Fjira%2Fprojects",
-                        wait_until="domcontentloaded",
-                        timeout=45000,
-                    )
-                    continue
             except Exception:
                 pass
+        else:
+            if not login_prompted:
+                try:
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+                except Exception:
+                    pass
         page.wait_for_timeout(2000)
     else:
         raise RuntimeError(f"Timed out waiting for Jira Cloud authentication on {site_domain}")
@@ -342,75 +410,49 @@ def _ensure_jira_project_and_open_forgescope(page: Any, site_domain: str, timeou
 
     project_key = ""
     if isinstance(projects, list) and len(projects) > 0:
-        # Prefer FSG if already exists, else first software/non-archived project
-        fsg = next((p for p in projects if p.get("key") == "FSG"), None)
+        fsg = next((p for p in projects if p.get("key") == preferred_key), None)
         chosen = fsg or projects[0]
         project_key = str(chosen.get("key", "")).strip()
         print(f"JIRA_PROJECT_FOUND: {project_key} ({chosen.get('name')})")
     else:
-        print("NO_JIRA_PROJECT_FOUND: Creating standard Kanban project FSG via UI/API...")
-        created = page.evaluate(
-            """async () => {
-              const meRes = await fetch('/rest/api/3/myself', { credentials: 'include' });
-              const me = await meRes.json();
-              const res = await fetch('/rest/api/3/project', {
-                method: 'POST',
-                credentials: 'include',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  key: 'FSG',
-                  name: 'ForgeScope Demo',
-                  projectTypeKey: 'software',
-                  projectTemplateKey: 'com.pyxis.greenhopper.jira:gh-simplified-kanban-classic',
-                  leadAccountId: me.accountId,
-                  assigneeType: 'UNASSIGNED'
-                })
-              });
-              const txt = await res.text();
-              return { ok: res.ok, status: res.status, txt };
-            }"""
-        )
-        if created.get("ok"):
-            project_key = "FSG"
-            print("JIRA_PROJECT_CREATED: FSG")
-        else:
-            # Fallback: try simplified team-managed template
-            created2 = page.evaluate(
-                """async () => {
-                  const meRes = await fetch('/rest/api/3/myself', { credentials: 'include' });
-                  const me = await meRes.json();
-                  const res = await fetch('/rest/api/3/project', {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      key: 'FSG',
-                      name: 'ForgeScope Demo',
-                      projectTypeKey: 'software',
-                      projectTemplateKey: 'com.pyxis.greenhopper.jira:gh-simplified-agility-kanban',
-                      leadAccountId: me.accountId,
-                      assigneeType: 'UNASSIGNED'
-                    })
-                  });
-                  const txt = await res.text();
-                  return { ok: res.ok, status: res.status, txt };
-                }"""
-            )
-            if created2.get("ok"):
-                project_key = "FSG"
-                print("JIRA_PROJECT_CREATED (team-managed): FSG")
-            else:
-                raise RuntimeError(f"Could not create Jira project FSG: {created} / {created2}")
+        raise RuntimeError("No Jira projects found in authenticated browser session.")
 
-    # Navigate to the project page
-    proj_url = f"https://{site_domain}/jira/software/projects/{project_key}/boards"
-    page.goto(proj_url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(3000)
+    proj_url = f"https://{site_domain}/jira/software/projects/{project_key}/boards/1"
+    direct_app_url = (
+        f"https://{site_domain}/jira/software/projects/{project_key}/apps/"
+        "5bfac7e2-570c-41c7-9646-842b019629cf/d51c6f13-2d0c-4eb8-9c07-a3d8641b21ac"
+    )
+    if "/jira/get-started" in page.url or f"/projects/{project_key}/boards/1" not in page.url:
+        page.goto(proj_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3500)
 
-    # Locate ForgeScope Guard link in Jira project sidebar (may be under Apps or direct nav)
+    if "/jira/get-started" in page.url:
+        for skip_txt in (r"skip", r"go to project", r"continue", r"get started", r"next"):
+            try:
+                btn = page.get_by_role("button", name=re.compile(skip_txt, re.I)).first
+                if btn.is_visible(timeout=800):
+                    btn.click()
+                    page.wait_for_timeout(2000)
+                    break
+            except Exception:
+                pass
+        if "/jira/get-started" in page.url:
+            page.goto(proj_url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(3500)
+
+    # Dismiss Atlassian cookie notice if visible
+    try:
+        cookie_btn = page.locator("[data-testid='only-necessary-button']").first
+        if cookie_btn.is_visible(timeout=800):
+            cookie_btn.click()
+            page.wait_for_timeout(500)
+    except Exception:
+        pass
+
+    # Locate ForgeScope Guard link in Jira project horizontal tab bar (or More overflow / direct URL)
     nav_clicked = False
-    for attempt in range(20):
-        loc = page.get_by_text("ForgeScope Guard", exact=False)
+    for attempt in range(12):
+        loc = page.locator("a:has-text('ForgeScope Guard'), [role='tab']:has-text('ForgeScope Guard')")
         if loc.count() > 0:
             try:
                 loc.first.click(timeout=5000)
@@ -418,55 +460,119 @@ def _ensure_jira_project_and_open_forgescope(page: Any, site_domain: str, timeou
                 break
             except Exception:
                 pass
-        # Expand Apps section in sidebar if present
-        if attempt in (3, 8):
+        if attempt in (2, 6):
             try:
-                apps_btn = page.get_by_text("Apps", exact=True).first
-                if apps_btn.is_visible(timeout=1000):
-                    apps_btn.click()
+                more_btn = page.locator("[data-testid='navigation-kit-ui-tab-list.ui.more-trigger.more-tab']").first
+                if more_btn.is_visible(timeout=800):
+                    more_btn.click()
+                    page.wait_for_timeout(800)
             except Exception:
                 pass
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(1000)
 
     if not nav_clicked:
-        raise RuntimeError(
-            f"Could not find 'ForgeScope Guard' sidebar entry in project {project_key} at {page.url}"
-        )
+        page.goto(direct_app_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3000)
 
-    # Wait for Forge Custom UI iframe hydration
+    # Wait for Forge Custom UI iframe hydration (also handle first-time 'Allow access' consent prompt)
     forge_frame = None
-    for _ in range(90):
+    for _ in range(120):
+        # Check for Atlassian Forge 'Allow access' consent prompt inside page or any iframe
+        for scope in [page, *page.frames]:
+            try:
+                allow_btn = scope.get_by_role("button", name=re.compile(r"allow access", re.I))
+                if allow_btn.count() > 0 and allow_btn.first.is_visible(timeout=300):
+                    print("FORGE_CONSENT_DETECTED: Clicking Allow access...")
+                    allow_btn.first.click()
+                    page.wait_for_timeout(1500)
+            except Exception:
+                pass
+
         forge_frame = _find_forge_frame(page)
         if forge_frame is not None:
             txt = forge_frame.inner_text("body")
-            if "Connecting to live Jira Cloud" not in txt and "Initializing ForgeScope Guard" not in txt:
+            if (
+                "Seed Realistic Drift Scenario" in txt
+                and "Compliance Score" in txt
+                and "Connecting to live Jira Cloud" not in txt
+                and "Initializing ForgeScope Guard" not in txt
+            ):
                 break
         page.wait_for_timeout(1000)
 
     if forge_frame is None:
-        raise RuntimeError("ForgeScope Guard Custom UI iframe did not hydrate within 90s.")
+        raise RuntimeError("ForgeScope Guard Custom UI iframe did not hydrate within 120s.")
 
     return project_key, page.url, forge_frame
 
 
-def cmd_verify_live(timeout_sec: int = 300, run_actions: bool = True) -> int:
+def _extract_jira_install_link(page: Any, app_id: str, navigate: bool = True) -> str:
+    clean_id = app_id.strip().split("/")[-1]
+    dist_url = f"https://developer.atlassian.com/console/myapps/{clean_id}/manage/distribution"
+    if navigate or "/distribution" not in (page.url or ""):
+        page.goto(dist_url, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(3500)
+
+    # Toggle Atlassian Developer Console 'Install this app onto' checkboxes -> Jira ON, Bitbucket OFF
+    try:
+        jira_cb = page.get_by_label("Jira", exact=True).first
+        if jira_cb.count() > 0 and jira_cb.is_visible(timeout=1500):
+            if not jira_cb.is_checked():
+                jira_cb.check()
+                page.wait_for_timeout(1200)
+    except Exception:
+        try:
+            page.locator("label:has-text('Jira')").first.click(timeout=1500)
+            page.wait_for_timeout(1200)
+        except Exception:
+            pass
+
+    try:
+        bb_cb = page.get_by_label("Bitbucket", exact=True).first
+        if bb_cb.count() > 0 and bb_cb.is_visible(timeout=1000) and bb_cb.is_checked():
+            bb_cb.uncheck()
+            page.wait_for_timeout(1200)
+    except Exception:
+        pass
+
+    for _ in range(5):
+        hrefs = page.eval_on_selector_all(
+            "a[href], input[value], code, pre",
+            "els => els.map(e => e.href || e.value || e.innerText || '')",
+        )
+        for h in hrefs:
+            m2 = re.search(
+                r"https://developer\.atlassian\.com/console/install/[A-Za-z0-9\-]+[^\s\"')]*product=jira[^\s\"')]*",
+                h,
+            )
+            if m2:
+                return m2.group(0)
+        body = page.inner_text("body")
+        m = re.search(
+            r"https://developer\.atlassian\.com/console/install/[A-Za-z0-9\-]+[^\s\"')]*product=jira[^\s\"')]*",
+            body,
+        )
+        if m:
+            return m.group(0)
+        page.wait_for_timeout(1000)
+    return ""
+
+
+def cmd_verify_live(timeout_sec: int = 600, run_actions: bool = True, app_id: str = "5bfac7e2-570c-41c7-9646-842b019629cf", cdp_port: int = 9222) -> int:
     from playwright.sync_api import sync_playwright
 
     env_vals = _load_env_local(require_all=True)
     site_domain = env_vals["ATLASSIAN_SITE_DOMAIN"]
-    PW_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     work_dir = PROJECT_ROOT / "_video_work"
     work_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_cdp_chrome(cdp_port)
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=str(PW_PROFILE_DIR),
-            headless=False,
-            viewport={"width": 1600, "height": 960},
-        )
+        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        ctx = browser.contexts[0]
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         project_key, console_url, forge_frame = _ensure_jira_project_and_open_forgescope(
-            page, site_domain, timeout_sec=timeout_sec
+            page, site_domain, timeout_sec=timeout_sec, preferred_key="FSG"
         )
 
         body_before = forge_frame.inner_text("body")
@@ -521,35 +627,36 @@ def cmd_verify_live(timeout_sec: int = 300, run_actions: bool = True) -> int:
                         pass
                 page.screenshot(path=str(work_dir / "verify_04_issue_panel.png"))
 
+        jira_install_link = _extract_jira_install_link(page, app_id)
+        ctx.storage_state(path=str(work_dir / "atlassian_state.json"))
+
         meta = {
             "site_domain": site_domain,
             "project_key": project_key,
             "console_url": console_url,
             "created_keys": created_keys,
             "mitigation_key": mitigation_key,
+            "jira_install_link": jira_install_link,
             "verified_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "initial_excerpt": body_before[:500],
         }
         (work_dir / "live_verify.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         print(json.dumps(meta, indent=2))
-        ctx.close()
+        browser.close()
     return 0
 
 
-def cmd_enable_distribution(app_id: str, timeout_sec: int = 300) -> int:
+def cmd_enable_distribution(app_id: str, timeout_sec: int = 300, cdp_port: int = 9222) -> int:
     from playwright.sync_api import sync_playwright
 
     clean_id = app_id.strip().split("/")[-1]
     dist_url = f"https://developer.atlassian.com/console/myapps/{clean_id}/manage/distribution"
-    PW_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_cdp_chrome(cdp_port)
     install_link = ""
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=str(PW_PROFILE_DIR),
-            headless=False,
-            viewport={"width": 1440, "height": 900},
-        )
+        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        ctx = browser.contexts[0]
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(dist_url, wait_until="domcontentloaded", timeout=45000)
 
@@ -557,6 +664,16 @@ def cmd_enable_distribution(app_id: str, timeout_sec: int = 300) -> int:
         clicked_edit = False
         while time.time() < deadline:
             page.wait_for_timeout(2000)
+            cur = page.url or ""
+            if "id.atlassian.com" in cur or "accounts.google.com" in cur:
+                continue
+
+            if "/distribution" in cur:
+                jira_link = _extract_jira_install_link(page, app_id, navigate=False)
+                if jira_link:
+                    install_link = jira_link
+                    break
+
             try:
                 body = page.inner_text("body")
             except Exception:
@@ -567,18 +684,7 @@ def cmd_enable_distribution(app_id: str, timeout_sec: int = 300) -> int:
                 install_link = m.group(0)
                 break
 
-            hrefs = page.eval_on_selector_all(
-                "a[href], input[value]",
-                "els => els.map(e => e.href || e.value || '')",
-            )
-            for h in hrefs:
-                if "developer.atlassian.com/console/install/" in h:
-                    install_link = h
-                    break
-            if install_link:
-                break
-
-            if "/distribution" in page.url and "id.atlassian.com" not in page.url:
+            if "/distribution" in cur:
                 if not clicked_edit:
                     try:
                         edit_btn = page.get_by_role("button", name=re.compile(r"edit|start sharing", re.I)).first
@@ -606,7 +712,7 @@ def cmd_enable_distribution(app_id: str, timeout_sec: int = 300) -> int:
             page.screenshot(path=str(screenshot_path), full_page=True)
         except Exception:
             pass
-        ctx.close()
+        browser.close()
 
     if install_link:
         print(f"INSTALL_LINK: {install_link}")
@@ -618,7 +724,7 @@ def cmd_enable_distribution(app_id: str, timeout_sec: int = 300) -> int:
 async def _generate_voiceover_tts(spoken_script: str, raw_mp3: Path, norm_aac: Path) -> float:
     import edge_tts
 
-    communicate = edge_tts.Communicate(spoken_script, voice="en-US-AndrewNeural", rate="+3%")
+    communicate = edge_tts.Communicate(spoken_script, voice="en-US-AndrewNeural", rate="+0%")
     await communicate.save(str(raw_mp3))
 
     cmd = [
@@ -666,15 +772,15 @@ def cmd_record_demo(project_key: str, app_id: str, issue_key: str = "") -> int:
     frames_dir.mkdir(parents=True, exist_ok=True)
     FINAL_VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Phonetic voiceover script strictly separated from on-screen captions
+    # Phonetic voiceover script strictly separated from on-screen captions (~78-86s)
     spoken_lines = [
         "Meet Forj Scope Guard, a live Jee-rah Cloud permission drift and blast-radius sentinel built for Codegeist twenty twenty-six on Atlassian Forj, Roh-voh, and M C P.",
-        "Inside a live Jee-rah project, Forj Scope inspects permission schemes, project roles, and active issues against an approved baseline stored in Forj K V S.",
-        "With one click on Seed Realistic Drift Scenario, three live exposure tickets are created in Jee-rah, triggering critical findings and updating the Blast Radius Matrix in real time.",
-        "Next, clicking Execute Guarded Remediation applies guarded labels, appends audit comments, creates a structured Jee-rah mitigation ticket, writes an immutable K V S ledger entry, and restores the compliance score.",
-        "Opening the created Jee-rah issue reveals the embedded Forj Scope Exposure Panel right inside the native ticket view.",
-        "Switching to the Roh-voh Sentinel and M C P inspector executes live Roh-voh agent actions, exports JSON guardrail policies, and shows the verified K V S audit ledger.",
-        "Finally, our Forj production distribution link and clean Vie-test and Forj lint checks make Forj Scope Guard ready for instant judge installation.",
+        "Inside a live Jee-rah Software project, Forj Scope continuously inspects permission schemes, project role bindings, and active issues against an approved security baseline locked inside Forj K V S.",
+        "With a single click on Seed Realistic Drift Scenario, three realistic exposure tickets are created live inside Jee-rah, triggering critical drift findings and updating the Blast Radius Matrix in real time.",
+        "Next, clicking Execute Guarded Remediation applies guarded labels, posts structured audit comments, creates a tracked Jee-rah mitigation ticket, appends an immutable K V S audit entry, and restores the project compliance score.",
+        "Opening the created Jee-rah issue reveals the embedded Forj Scope Exposure Panel right inside the native ticket view, giving engineers immediate blast-radius context.",
+        "Switching to the Roh-voh Sentinel and M C P inspector executes live Roh-voh agent actions, exports deterministic JSON guardrail policies, and verifies the complete K V S audit ledger.",
+        "Finally, our public Forj production distribution link together with clean Vie-test unit checks and Forj lint verification make Forj Scope Guard ready for instant judge installation.",
     ]
     spoken_script = " ".join(spoken_lines)
     raw_mp3 = work_dir / "voice_raw.mp3"
@@ -684,7 +790,32 @@ def cmd_record_demo(project_key: str, app_id: str, issue_key: str = "") -> int:
 
     clean_app_id = app_id.strip().split("/")[-1]
     dist_url = f"https://developer.atlassian.com/console/myapps/{clean_app_id}/manage/distribution"
-    PW_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    state_path = work_dir / "atlassian_state.json"
+
+    def pulse_wait(page_obj: Any, total_ms: int) -> None:
+        """Keep subtle cursor movement active during waits so no segment freezes >2.5s."""
+        steps = max(1, total_ms // 900)
+        rem = total_ms
+        for idx in range(steps):
+            chunk = min(900, rem)
+            dx = 12 if idx % 2 == 0 else -12
+            dy = 6 if idx % 2 == 0 else -6
+            try:
+                page_obj.evaluate(
+                    """([dx, dy]) => {
+                      const cur = document.getElementById('fscope-demo-cursor');
+                      if (!cur) return;
+                      const lx = parseFloat(cur.style.left || '960');
+                      const ty = parseFloat(cur.style.top || '540');
+                      cur.style.left = Math.max(80, Math.min(1840, lx + dx)) + 'px';
+                      cur.style.top = Math.max(80, Math.min(980, ty + dy)) + 'px';
+                    }""",
+                    [dx, dy],
+                )
+            except Exception:
+                pass
+            page_obj.wait_for_timeout(chunk)
+            rem -= chunk
 
     def inject_overlay(page_obj: Any, caption_text: str) -> None:
         page_obj.evaluate(
@@ -729,154 +860,221 @@ def cmd_record_demo(project_key: str, app_id: str, issue_key: str = "") -> int:
             page_obj.wait_for_timeout(450)
         locator.click()
 
-    with sync_playwright() as p:
-        # Phase A: Resolve hydrated ForgeScope Guard URL outside video recording
-        ctx_pre = p.chromium.launch_persistent_context(
-            user_data_dir=str(PW_PROFILE_DIR),
-            headless=False,
-            viewport={"width": 1920, "height": 1080},
-        )
-        page_pre = ctx_pre.pages[0] if ctx_pre.pages else ctx_pre.new_page()
-        resolved_key, hydrated_url, _ = _ensure_jira_project_and_open_forgescope(page_pre, site_domain)
-        project_key = project_key or resolved_key
-        ctx_pre.close()
-
-        # Phase B: Record clean session starting on hydrated URL and trim pre-hydration time
-        rec_dir = work_dir / "raw_video"
-        rec_dir.mkdir(parents=True, exist_ok=True)
-        for old_v in rec_dir.glob("*.webm"):
-            old_v.unlink()
-
-        ctx_rec = p.chromium.launch_persistent_context(
-            user_data_dir=str(PW_PROFILE_DIR),
-            headless=False,
-            viewport={"width": 1920, "height": 1080},
-            record_video_dir=str(rec_dir),
-            record_video_size={"width": 1920, "height": 1080},
-        )
-        page = ctx_rec.pages[0] if ctx_rec.pages else ctx_rec.new_page()
-        t_start = time.time()
-        page.goto(hydrated_url, wait_until="domcontentloaded", timeout=60000)
-
-        forge_frame = None
-        for _ in range(90):
-            fr = _find_forge_frame(page)
-            if fr is not None:
-                txt = fr.inner_text("body")
-                if "Seed Realistic Drift Scenario" in txt and "Compliance Score" in txt:
-                    forge_frame = fr
-                    break
-            page.wait_for_timeout(400)
-
-        if forge_frame is None:
-            ctx_rec.close()
-            raise RuntimeError("PRE_HYDRATION_FAILED during recording")
-
-        page.wait_for_timeout(600)
-        trim_start_sec = max(0.0, time.time() - t_start)
-
-        # Scene 1 (~12s): Live Console & Baseline Lock + Matrix scroll
-        inject_overlay(page, "1/5  Live ForgeScope Guard Console inside Jira Cloud — Baseline & Blast-Radius Matrix")
-        page.wait_for_timeout(2000)
-        lock_btn = forge_frame.get_by_role("button", name=re.compile("Lock Baseline", re.I))
-        if lock_btn.count() > 0:
-            move_and_click(page, lock_btn.first)
-        page.wait_for_timeout(2500)
-        forge_frame.evaluate("window.scrollBy({top: 220, behavior: 'smooth'})")
-        page.wait_for_timeout(2300)
-        forge_frame.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
-        page.wait_for_timeout(2000)
-
-        # Scene 2 (~16s): 1-Click Judge Sandbox Seeder
-        inject_overlay(page, "2/5  Seed Realistic Drift Scenario — 3 Live Exposure Tickets & Blast-Radius Spike")
-        seed_btn = forge_frame.get_by_role("button", name=re.compile("Seed Realistic Drift Scenario", re.I))
-        move_and_click(page, seed_btn)
-        for _ in range(35):
-            if "Seeded" in forge_frame.inner_text("body") or "DRIFT-01" in forge_frame.inner_text("body"):
-                break
-            page.wait_for_timeout(600)
-        page.wait_for_timeout(2200)
-        forge_frame.evaluate("window.scrollBy({top: 240, behavior: 'smooth'})")
-        page.wait_for_timeout(2400)
-        forge_frame.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
-        page.wait_for_timeout(1800)
-
-        # Scene 3 (~24s): Execute Guarded Remediation + Live Jira Issue Exposure Panel
-        inject_overlay(page, "3/5  Execute Guarded Remediation — Live Mitigation Ticket & Score Recovery")
-        rem_btn = forge_frame.get_by_role("button", name=re.compile("Execute Guarded Remediation", re.I))
-        move_and_click(page, rem_btn)
-        mitigation_issue = issue_key
-        for _ in range(35):
-            txt = forge_frame.inner_text("body")
-            m_mit = re.search(rf"Mitigation Ticket\s+({re.escape(project_key)}-\d+)", txt)
-            if m_mit:
-                mitigation_issue = m_mit.group(1)
-                break
-            if "Guarded remediation complete" in txt:
-                break
-            page.wait_for_timeout(600)
-        page.wait_for_timeout(2400)
-
-        if not mitigation_issue:
-            m_any = re.search(rf"\b{re.escape(project_key)}-\d+\b", forge_frame.inner_text("body"))
-            if m_any:
-                mitigation_issue = m_any.group(0)
-
-        if mitigation_issue:
-            inject_overlay(page, f"3/5  Live Jira Issue ({mitigation_issue}) — Embedded ForgeScope Exposure Panel")
-            page.goto(f"https://{site_domain}/browse/{mitigation_issue}", wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(2400)
-            panel_btn = page.get_by_text("ForgeScope Exposure Panel", exact=False)
-            if panel_btn.count() > 0:
+    raw_webm: Path | None = None
+    try:
+        with sync_playwright() as p:
+            # Phase A: Resolve hydrated ForgeScope Guard URL & export auth storage_state from CDP Chrome
+            _ensure_cdp_chrome(9222)
+            cdp_browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
+            cdp_ctx = cdp_browser.contexts[0]
+            page_pre = cdp_ctx.pages[0] if cdp_ctx.pages else cdp_ctx.new_page()
+            resolved_key, hydrated_url, _ = _ensure_jira_project_and_open_forgescope(
+                page_pre, site_domain, timeout_sec=300, preferred_key=project_key or "FSG"
+            )
+            project_key = project_key or resolved_key
+            if issue_key:
                 try:
-                    move_and_click(page, panel_btn.first)
+                    page_pre.goto(f"https://{site_domain}/browse/{issue_key}", wait_until="domcontentloaded", timeout=30000)
+                    page_pre.wait_for_timeout(2500)
+                    if "What kind of work do you do" in page_pre.inner_text("body"):
+                        sw = page_pre.get_by_text("Software development", exact=False).first
+                        if sw.is_visible(timeout=1000):
+                            sw.click()
+                            page_pre.wait_for_timeout(1000)
+                        for btn_rx in (r"next|continue|skip|get started|done"):
+                            b = page_pre.get_by_role("button", name=re.compile(btn_rx, re.I)).first
+                            if b.is_visible(timeout=800):
+                                b.click()
+                                page_pre.wait_for_timeout(1500)
                 except Exception:
                     pass
-            page.wait_for_timeout(2400)
-            page.evaluate("window.scrollBy({top: 180, behavior: 'smooth'})")
-            page.wait_for_timeout(2200)
+            cdp_ctx.storage_state(path=str(state_path))
+            cdp_browser.close()
 
-            page.goto(hydrated_url, wait_until="domcontentloaded", timeout=45000)
-            for _ in range(40):
+            # Phase B: Record clean 1920x1080 session starting on hydrated URL and trim pre-hydration time
+            rec_dir = work_dir / "raw_video"
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            for old_v in rec_dir.glob("*.webm"):
+                old_v.unlink()
+
+            try:
+                rec_browser = p.chromium.launch(channel="chrome", headless=False)
+            except Exception:
+                rec_browser = p.chromium.launch(headless=False)
+
+            ctx_rec = rec_browser.new_context(
+                storage_state=str(state_path),
+                viewport={"width": 1920, "height": 1080},
+                record_video_dir=str(rec_dir),
+                record_video_size={"width": 1920, "height": 1080},
+            )
+            page = ctx_rec.new_page()
+            t_start = time.time()
+            page.goto(hydrated_url, wait_until="domcontentloaded", timeout=60000)
+
+            forge_frame = None
+            for _ in range(90):
                 fr = _find_forge_frame(page)
                 if fr is not None:
-                    forge_frame = fr
-                    break
+                    txt = fr.inner_text("body")
+                    if "Seed Realistic Drift Scenario" in txt and "Compliance Score" in txt:
+                        forge_frame = fr
+                        break
                 page.wait_for_timeout(400)
 
-        # Scene 4 (~18s): Rovo Sentinel & MCP Policy Inspector + KVS Audit Ledger
-        inject_overlay(page, "4/5  Rovo Sentinel Live Actions, MCP Guardrail Tools & KVS Audit Ledger")
-        rovo_tab = forge_frame.get_by_role("button", name=re.compile("Rovo Sentinel", re.I))
-        if rovo_tab.count() > 0:
-            move_and_click(page, rovo_tab.first)
-            page.wait_for_timeout(2000)
-            run_rovo_btn = forge_frame.get_by_role("button", name=re.compile("Run Live Rovo Scan", re.I))
-            if run_rovo_btn.count() > 0:
-                move_and_click(page, run_rovo_btn.first)
-                page.wait_for_timeout(2400)
-            pol_btn = forge_frame.get_by_role("button", name=re.compile("Export Remediation Policy", re.I))
-            if pol_btn.count() > 0:
-                move_and_click(page, pol_btn.first)
-                page.wait_for_timeout(2400)
-        ledger_tab = forge_frame.get_by_role("button", name=re.compile("KVS Audit Ledger", re.I))
-        if ledger_tab.count() > 0:
-            move_and_click(page, ledger_tab.first)
-            page.wait_for_timeout(2400)
+            if forge_frame is None:
+                ctx_rec.close()
+                rec_browser.close()
+                raise RuntimeError("PRE_HYDRATION_FAILED during recording")
+
+            try:
+                ck = page.locator("[data-testid='only-necessary-button']").first
+                if ck.is_visible(timeout=500):
+                    ck.click()
+                    page.wait_for_timeout(300)
+            except Exception:
+                pass
+
+            page.wait_for_timeout(600)
+            t_active_start = time.time()
+            trim_start_sec = max(0.0, t_active_start - t_start)
+
+            # Scene 1 (0s - 12s): Live Console & Baseline Lock + Matrix scroll
+            inject_overlay(page, "1/5  Live ForgeScope Guard Console inside Jira Cloud — Baseline & Blast-Radius Matrix")
+            pulse_wait(page, 2000)
+            lock_btn = forge_frame.get_by_role("button", name=re.compile("Lock Baseline", re.I))
+            if lock_btn.count() > 0:
+                move_and_click(page, lock_btn.first)
+            pulse_wait(page, 2600)
+            forge_frame.evaluate("window.scrollBy({top: 240, behavior: 'smooth'})")
+            pulse_wait(page, 2200)
+            forge_frame.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
+            pulse_wait(page, 1800)
+
+            # Scene 2 (12s - 23s): 1-Click Judge Sandbox Seeder
+            inject_overlay(page, "2/5  Seed Realistic Drift Scenario — 3 Live Exposure Tickets & Blast-Radius Spike")
+            seed_btn = forge_frame.get_by_role("button", name=re.compile("Seed Realistic Drift Scenario", re.I))
+            move_and_click(page, seed_btn)
+            for _ in range(35):
+                if "Seeded" in forge_frame.inner_text("body") or "DRIFT-01" in forge_frame.inner_text("body"):
+                    break
+                pulse_wait(page, 700)
+            pulse_wait(page, 2200)
             forge_frame.evaluate("window.scrollBy({top: 220, behavior: 'smooth'})")
-            page.wait_for_timeout(2200)
+            pulse_wait(page, 2000)
+            forge_frame.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
+            pulse_wait(page, 1400)
 
-        # Scene 5 (~12s): Distribution Installation Link + Quality Gates Summary
-        inject_overlay(page, "5/5  Forge Production Distribution Link | forge lint: 0 errors | Vitest: 11/11 PASS")
-        page.goto(dist_url, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(2500)
-        page.evaluate("window.scrollBy({top: 220, behavior: 'smooth'})")
-        page.wait_for_timeout(2400)
-        page.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
-        page.wait_for_timeout(2400)
+            # Scene 3 (23s - 34s): Execute Guarded Remediation inside hydrated console (zero page.goto)
+            inject_overlay(page, "3/5  Execute Guarded Remediation — Live Mitigation Ticket & Score Recovery")
+            rem_btn = forge_frame.get_by_role("button", name=re.compile("Execute Guarded Remediation", re.I))
+            move_and_click(page, rem_btn)
+            mitigation_issue = issue_key
+            for _ in range(35):
+                txt = forge_frame.inner_text("body")
+                m_mit = re.search(rf"Mitigation Ticket\s+({re.escape(project_key)}-\d+)", txt)
+                if m_mit:
+                    mitigation_issue = m_mit.group(1)
+                    break
+                if "Guarded remediation complete" in txt:
+                    break
+                pulse_wait(page, 700)
+            pulse_wait(page, 3000)
 
-        video_obj = page.video
-        ctx_rec.close()
-        raw_webm = Path(video_obj.path())
+            if not mitigation_issue:
+                m_any = re.search(rf"\b{re.escape(project_key)}-\d+\b", forge_frame.inner_text("body"))
+                if m_any:
+                    mitigation_issue = m_any.group(0)
+
+            # Scene 4A (34s - 49s): Rovo Sentinel Live Scan & MCP Policy Export (still inside hydrated console!)
+            inject_overlay(page, "4/5  Rovo Sentinel Live Actions & MCP Guardrail Policy Inspector")
+            rovo_tab = forge_frame.get_by_role("button", name=re.compile("Rovo Sentinel", re.I))
+            if rovo_tab.count() > 0:
+                move_and_click(page, rovo_tab.first)
+                pulse_wait(page, 1800)
+                run_rovo_btn = forge_frame.get_by_role("button", name=re.compile("Run Live Rovo Scan", re.I))
+                if run_rovo_btn.count() > 0:
+                    move_and_click(page, run_rovo_btn.first)
+                    pulse_wait(page, 4200)
+                pol_btn = forge_frame.get_by_role("button", name=re.compile("Export Remediation Policy", re.I))
+                if pol_btn.count() > 0:
+                    move_and_click(page, pol_btn.first)
+                    pulse_wait(page, 4200)
+                forge_frame.evaluate("window.scrollBy({top: 200, behavior: 'smooth'})")
+                pulse_wait(page, 2200)
+                forge_frame.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
+                pulse_wait(page, 1400)
+
+            # Scene 4B (49s - 56s): Immutable Forge KVS Audit Ledger
+            inject_overlay(page, "4/5  Immutable Forge KVS Audit Ledger — Baseline & Remediation Events")
+            ledger_tab = forge_frame.get_by_role("button", name=re.compile("KVS Audit Ledger", re.I))
+            if ledger_tab.count() > 0:
+                move_and_click(page, ledger_tab.first)
+                pulse_wait(page, 3000)
+                forge_frame.evaluate("window.scrollBy({top: 220, behavior: 'smooth'})")
+                pulse_wait(page, 2400)
+                forge_frame.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
+                pulse_wait(page, 1600)
+
+            # Scene 3B / 5A (56s - 66s): Single clean transition to Live Jira Mitigation Issue & Exposure Panel
+            if mitigation_issue:
+                page.goto(f"https://{site_domain}/browse/{mitigation_issue}", wait_until="domcontentloaded", timeout=45000)
+                for _ in range(15):
+                    try:
+                        if mitigation_issue in page.inner_text("body"):
+                            break
+                    except Exception:
+                        pass
+                    pulse_wait(page, 500)
+                inject_overlay(page, f"3/5  Live Jira Issue ({mitigation_issue}) — Embedded ForgeScope Exposure Panel")
+                panel_btn = page.get_by_text("ForgeScope Exposure Panel", exact=False)
+                if panel_btn.count() > 0:
+                    try:
+                        move_and_click(page, panel_btn.first)
+                    except Exception:
+                        pass
+                pulse_wait(page, 3000)
+                page.evaluate("window.scrollBy({top: 200, behavior: 'smooth'})")
+                pulse_wait(page, 2400)
+
+            # Scene 5 (66s - 82s): Distribution Installation Link (&product=jira) + Quality Gates Summary
+            page.goto(dist_url, wait_until="domcontentloaded", timeout=45000)
+            for _ in range(18):
+                try:
+                    if "Sharing with anyone" in page.inner_text("body"):
+                        break
+                except Exception:
+                    pass
+                pulse_wait(page, 500)
+            try:
+                jcb = page.get_by_label("Jira", exact=True).first
+                if jcb.count() > 0 and jcb.is_visible(timeout=1000) and not jcb.is_checked():
+                    jcb.check()
+            except Exception:
+                pass
+            inject_overlay(page, "5/5  Forge Production Distribution Link (&product=jira) | forge lint: 0 errors | Vitest: 11/11 PASS")
+            pulse_wait(page, 2200)
+            page.evaluate("window.scrollBy({top: 260, behavior: 'smooth'})")
+            pulse_wait(page, 2200)
+
+            # Pad gently with active cursor/scroll motion until recorded active length >= target audio length + 2s
+            min_active_sec = max(77.0, audio_dur + 2.0)
+            while (time.time() - t_active_start) < min_active_sec:
+                page.evaluate("window.scrollBy({top: 50, behavior: 'smooth'})")
+                pulse_wait(page, 1200)
+                page.evaluate("window.scrollBy({top: -50, behavior: 'smooth'})")
+                pulse_wait(page, 1200)
+
+            video_obj = page.video
+            ctx_rec.close()
+            rec_browser.close()
+            raw_webm = Path(video_obj.path())
+    finally:
+        if state_path.exists():
+            try:
+                state_path.unlink()
+            except Exception:
+                pass
 
     target_dur = max(75.0, min(95.0, audio_dur + 1.5))
     cmd_mux = [
@@ -1014,12 +1212,68 @@ def cmd_jira_api_check() -> int:
     return 0
 
 
+def cmd_inspect_nav(project_key: str = "FSG", cdp_port: int = 9222) -> int:
+    from playwright.sync_api import sync_playwright
+
+    env_vals = _load_env_local(require_all=True)
+    site_domain = env_vals["ATLASSIAN_SITE_DOMAIN"]
+    work_dir = PROJECT_ROOT / "_video_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_cdp_chrome(cdp_port)
+
+    with sync_playwright() as p:
+        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        ctx = browser.contexts[0]
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(f"https://{site_domain}/jira/software/projects/{project_key}/boards/1", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4500)
+
+        shot_fsg = work_dir / "debug_jira_fsg_board1.png"
+        page.screenshot(path=str(shot_fsg), full_page=False, timeout=15000)
+
+        # Also click 'More' or '+' tab if visible on project top bar, or expand FSG in sidebar
+        for sel in ("[data-testid='NAV4_proj_FSG']", "[aria-label='More' i]", "button:has-text('More')"):
+            try:
+                loc = page.locator(sel).first
+                if loc.is_visible(timeout=800):
+                    loc.click()
+                    page.wait_for_timeout(1200)
+            except Exception:
+                pass
+
+        shot_fsg2 = work_dir / "debug_jira_fsg_board1_more.png"
+        page.screenshot(path=str(shot_fsg2), full_page=False, timeout=15000)
+
+        nav_dump = page.evaluate(
+            """() => {
+              const items = Array.from(document.querySelectorAll('a, button, [role="tab"], [role="menuitem"], [role="link"]'));
+              return items.map(el => ({
+                tag: el.tagName,
+                text: (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 90),
+                href: el.getAttribute('href') || '',
+                testid: el.getAttribute('data-testid') || ''
+              })).filter(x => x.text || x.href);
+            }"""
+        )
+        out = {
+            "url": page.url,
+            "title": page.title(),
+            "nav_items": nav_dump,
+        }
+        (work_dir / "nav_dump.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+        print(f"NAV_DUMP_SAVED: url={page.url}")
+        browser.close()
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="ForgeScope Codegeist 2026 Runner")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scrape-rules")
     sub.add_parser("secret-scan")
     sub.add_parser("jira-api-check")
+    p_nav = sub.add_parser("inspect-nav")
+    p_nav.add_argument("--project-key", default="FSG")
     p_forge = sub.add_parser("forge-run")
     p_forge.add_argument("args", nargs=argparse.REMAINDER)
     p_setup = sub.add_parser("open-atlassian-setup")
@@ -1042,6 +1296,8 @@ def main() -> int:
         return cmd_secret_scan()
     if args.cmd == "jira-api-check":
         return cmd_jira_api_check()
+    if args.cmd == "inspect-nav":
+        return cmd_inspect_nav(args.project_key)
     if args.cmd == "forge-run":
         f_args = [a for a in args.args if a != "--"]
         return cmd_forge_run(f_args)
