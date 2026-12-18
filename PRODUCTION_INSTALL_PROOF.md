@@ -2,13 +2,14 @@
 
 - **Forge App ID:** `ari:cloud:ecosystem::app/5bfac7e2-570c-41c7-9646-842b019629cf`
 - **Developer Space:** `ForgeScope Lab` (`15e24428-23ac-4ab0-bd87-0860ec6650c9`)
-- **Environment:** `production` (Version `2.0.0`, Installation ID `16b8e905-ddf8-48e8-ade5-4117f7c85bce`, Status `Up-to-date`)
+- **Environment:** `production` (Version `2.2.0`, Installation ID `16b8e905-ddf8-48e8-ade5-4117f7c85bce`, Status `Up-to-date`)
 - **Target Jira Cloud Site:** `https://triwahyu614.atlassian.net`
 - **Live Test Project:** `FSG` (`https://triwahyu614.atlassian.net/jira/software/projects/FSG/apps/5bfac7e2-570c-41c7-9646-842b019629cf/d51c6f13-2d0c-4eb8-9c07-a3d8641b21ac`)
-- **Live Jira UI Verification (`verify-live` + demo walkthrough):**
-  - Initial `Compliance Score: 30 / 100` (`CRITICAL`, `5` broad principal grants)
-  - `Seed Realistic Drift Scenario` created live Jira drift tickets (`FSG-1`, `FSG-2`, `FSG-3`; plus `FSG-5..FSG-7`, `FSG-9..FSG-11`, `FSG-13..FSG-15`), dropping score to `5 / 100`
-  - `Execute Guarded Remediation` labeled drift tickets (`forgescope-remediated`), created live mitigation plan tickets (`FSG-4`, `FSG-8`, `FSG-12`, `FSG-16`), wrote immutable `@forge/kvs` audit ledger entries, and restored score to `30 / 100`
+- **Live Jira UI Verification (v2.2.0 scene-locked run + `test-issue-panel`):**
+  - `Lock Baseline` stores the approved project permission baseline (`archivedRemediatedIssueKeys` filtered) -> **Emerald `96 / 100` (`COMPLIANT · BASELINE LOCKED`)**
+  - `Seed Realistic Drift Scenario` creates 3 live Jira drift issues (`FSG-25`, `FSG-26`, `FSG-27`) with strong-consistency `fetchSingleIssue` refresh -> **Crimson `34 / 100` (`CRITICAL DRIFT`)** + `NEW DRIFT` badges and `KVS Baseline Drift Delta: 3`
+  - `Execute Guarded Remediation` labels drift tickets (`forgescope-remediated`, `forgescope-guarded`), posts audit comments, creates live mitigation plan ticket `FSG-28`, writes immutable `@forge/kvs` audit ledger entries, and restores score -> **Emerald `92 / 100` (`GUARDED & MITIGATED`)**
+  - Embedded `jira:issuePanel` (`ForgeScope Exposure Panel`) verified visibly mounted inside native Jira issue view (`FSG-16`, `FSG-20`, `FSG-28`) showing `Issue Compliance Score 92`, `Issue Security Level NONE`, `Remediation State GUARDED`, and `Detected Signals (0)`
   - Zero `401`/`403` OAuth scope errors across `read:jira-work`, `write:jira-work`, `read:jira-user`, and `storage:app`
 - **Jira REST API v3 Verification:** `GET /rest/api/3/myself` (`HTTP 200`), `GET /rest/api/3/project/FSG/permissionscheme?expand=permissions` (`HTTP 200`), `POST /rest/api/3/search/jql` (`HTTP 200`)
 - **Production Webtrigger (`forgescope-mcp-bridge`):** `https://5bfac7e2-570c-41c7-9646-842b019629cf.hello.atlassian-dev.net/x1/fluJDmr_ntK3z2l2nEreYZuvBqk` *(Bearer token protected via Forge KVS `kvs.getSecret`)*
@@ -18,7 +19,7 @@
 
 ## Verification Gates
 - `forge lint`: **0 errors** (`1` future-deprecation notice for `app.rovo` before Jan 2027)
-- `forge deploy --environment production --non-interactive`: **SUCCESS (`Deployed`, v2.0.0)**
+- `forge deploy --environment production --non-interactive`: **SUCCESS (`Deployed`, v2.2.0, `Dec 18, 2026 12:49:50 UTC`)**
 - `forge install --environment production --site triwahyu614.atlassian.net --product jira --confirm-scopes --non-interactive`: **SUCCESS (`Up-to-date`)**
-- `npm test` (`Vitest`): **11/11 passed (3 test files)**
-- `python _codegeist_runner.py secret-scan`: **`TOTAL_LEAKS: 0`**
+- `npm test` (`Vitest`): **12/12 passed (3 test files)**
+- `python _codegeist_runner.py secret-scan`: **`TOTAL_LEAKS: 0` (`35` scanned files)**

@@ -4,6 +4,7 @@ import {
   analyzeProjectSecurity,
   buildRemediationPolicy,
   evaluateIssueExposure,
+  isIssueRemediated,
   type AuditReport,
 } from './engine/driftEngine';
 import {
@@ -48,7 +49,10 @@ function extractIssueKey(req: { payload?: Record<string, unknown>; context?: Rec
   return fromExt ? fromExt.trim().toUpperCase() : '';
 }
 
-async function runLiveProjectScan(projectKey: string): Promise<{
+async function runLiveProjectScan(
+  projectKey: string,
+  refreshIssueKeys: string[] = [],
+): Promise<{
   report: AuditReport;
   auditLog: Awaited<ReturnType<typeof getAuditLedger>>;
   defaultIssueTypeId: string;
@@ -59,6 +63,21 @@ async function runLiveProjectScan(projectKey: string): Promise<{
     getAuditLedger(projectKey),
   ]);
 
+  let mergedIssues = [...liveCtx.issues];
+  if (refreshIssueKeys.length > 0) {
+    const uniqueKeys = Array.from(new Set(refreshIssueKeys));
+    const refreshed = await Promise.all(uniqueKeys.map((k) => fetchSingleIssue(k)));
+    for (const iss of refreshed) {
+      if (!iss) continue;
+      const idx = mergedIssues.findIndex((x) => x.key === iss.key);
+      if (idx >= 0) {
+        mergedIssues[idx] = iss;
+      } else {
+        mergedIssues = [iss, ...mergedIssues];
+      }
+    }
+  }
+
   const report = analyzeProjectSecurity({
     projectKey: liveCtx.projectKey,
     projectName: liveCtx.projectName,
@@ -66,7 +85,7 @@ async function runLiveProjectScan(projectKey: string): Promise<{
     schemeSource: liveCtx.schemeSource,
     grants: liveCtx.grants,
     roles: liveCtx.roles,
-    issues: liveCtx.issues,
+    issues: mergedIssues,
     baseline,
   });
 
@@ -115,8 +134,8 @@ async function executeProjectRemediation(
     labels: ['forgescope-remediated', 'forgescope-mitigation-plan'],
   });
 
-  const refreshed = await runLiveProjectScan(projectKey);
   const linkedKeys = [...remediatedKeys, ...(mitigationTicket ? [mitigationTicket.key] : [])];
+  const refreshed = await runLiveProjectScan(projectKey, linkedKeys);
   const updatedLedger = await appendAuditLedger(projectKey, {
     actor,
     actionType: sourceMode,
@@ -148,27 +167,38 @@ forgeResolver.define('saveBaseline', async (req) => {
 
   const { report } = await runLiveProjectScan(projectKey);
   const actor = (req.context as { accountId?: string } | undefined)?.accountId ?? 'jira-admin';
-  const baseline = await saveStoredBaseline({
+  const archivedRemediatedIssueKeys = report.issues
+    .filter((i) => isIssueRemediated(i.labels))
+    .map((i) => i.key);
+
+  const snapshot = {
     projectKey,
     savedAt: new Date().toISOString(),
     savedBy: actor,
     schemeName: report.schemeName,
     grantsSignature: report.grantsSignature,
     exposedIssueKeys: report.issues
-      .filter((i) => evaluateIssueExposure(i).flags.length > 0)
+      .filter((i) => evaluateIssueExposure(i).flags.length > 0 && !isIssueRemediated(i.labels))
       .map((i) => i.key),
+    archivedRemediatedIssueKeys,
     complianceScore: report.complianceScore,
+  };
+  await saveStoredBaseline(snapshot);
+
+  const refreshed = await runLiveProjectScan(projectKey);
+  const baseline = await saveStoredBaseline({
+    ...snapshot,
+    complianceScore: refreshed.report.complianceScore,
   });
 
   const auditLog = await appendAuditLedger(projectKey, {
     actor,
     actionType: 'BASELINE_LOCKED',
-    summary: `Locked approved permission baseline (${report.grantsSignature.length} grant signatures, score ${report.complianceScore}/100).`,
-    complianceScoreAfter: report.complianceScore,
+    summary: `Locked approved permission baseline (${report.grantsSignature.length} grant signatures, score ${refreshed.report.complianceScore}/100).`,
+    complianceScoreAfter: refreshed.report.complianceScore,
     linkedIssueKeys: [],
   });
 
-  const refreshed = await runLiveProjectScan(projectKey);
   return { report: refreshed.report, baseline, auditLog };
 });
 
@@ -219,7 +249,7 @@ forgeResolver.define('seedDriftScenario', async (req) => {
     if (created?.key) createdKeys.push(created.key);
   }
 
-  const refreshed = await runLiveProjectScan(projectKey);
+  const refreshed = await runLiveProjectScan(projectKey, createdKeys);
   const actor = (req.context as { accountId?: string } | undefined)?.accountId ?? 'judge-seeder';
   const auditLog = await appendAuditLedger(projectKey, {
     actor,

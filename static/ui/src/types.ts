@@ -11,6 +11,8 @@ export interface DriftFinding {
   affectedPrincipal?: string;
   issueKey?: string;
   remediated: boolean;
+  isNewDrift?: boolean;
+  baselineApproved?: boolean;
   penalty: number;
 }
 
@@ -43,6 +45,7 @@ export interface AuditReport {
   scannedAt: string;
   complianceScore: number;
   riskTier: RiskTier;
+  postureLabel?: string;
   totalIssuesScanned: number;
   exposedIssuesCount: number;
   broadGrantsCount: number;

@@ -16,11 +16,19 @@ function badgeClassForSeverity(sev: RiskSeverity): string {
   return 'badge badge-low';
 }
 
-function badgeClassForTier(tier: RiskTier): string {
-  if (tier === 'HARDENED') return 'badge badge-ok';
+function badgeClassForTier(tier: RiskTier, postureLabel?: string): string {
+  if (postureLabel?.includes('COMPLIANT') || postureLabel?.includes('MITIGATED') || tier === 'HARDENED') {
+    return 'badge badge-ok';
+  }
   if (tier === 'GUARDED') return 'badge badge-medium';
   if (tier === 'ELEVATED') return 'badge badge-high';
   return 'badge badge-critical';
+}
+
+function badgeClassForScore(score: number): string {
+  if (score >= 85) return 'badge badge-ok mono';
+  if (score >= 40) return 'badge badge-high mono';
+  return 'badge badge-critical mono';
 }
 
 function scoreColorClass(score: number): string {
@@ -306,7 +314,11 @@ function ProjectConsoleView({ projectKey }: { projectKey: string }) {
             <span>
               Scheme: <span className="mono">{report?.schemeName ?? 'Loading'}</span>
             </span>
-            {report && <span className={badgeClassForTier(report.riskTier)}>{report.riskTier}</span>}
+            {report && (
+              <span className={badgeClassForTier(report.riskTier, report.postureLabel)}>
+                {report.postureLabel ?? report.riskTier}
+              </span>
+            )}
           </div>
         </div>
 
@@ -374,7 +386,9 @@ function ProjectConsoleView({ projectKey }: { projectKey: string }) {
               <div className={`kpi-value mono ${scoreColorClass(report.complianceScore)}`}>
                 {report.complianceScore} / 100
               </div>
-              <div className="kpi-note">Tier: {report.riskTier}</div>
+              <div className={`kpi-note ${scoreColorClass(report.complianceScore)}`} style={{ fontWeight: 600 }}>
+                {report.postureLabel ?? `Tier: ${report.riskTier}`}
+              </div>
             </div>
             <div className="kpi-card">
               <div className="kpi-label">Active Drift &amp; Exposure Findings</div>
@@ -491,9 +505,20 @@ function ProjectConsoleView({ projectKey }: { projectKey: string }) {
                         ) : null}{' '}
                         {f.issueKey ? f.title.replace(`${f.issueKey}: `, '') : f.title}
                       </div>
-                      <span className={f.remediated ? 'badge badge-ok' : badgeClassForSeverity(f.severity)}>
-                        {f.remediated ? 'REMEDIATED' : f.severity}
-                      </span>
+                      <div className="action-bar" style={{ gap: 6 }}>
+                        {f.isNewDrift && <span className="badge badge-critical">NEW DRIFT</span>}
+                        <span
+                          className={
+                            f.baselineApproved
+                              ? 'badge badge-medium'
+                              : f.remediated
+                                ? 'badge badge-ok'
+                                : badgeClassForSeverity(f.severity)
+                          }
+                        >
+                          {f.baselineApproved ? 'BASELINE APPROVED' : f.remediated ? 'REMEDIATED' : f.severity}
+                        </span>
+                      </div>
                     </div>
                     <div className="finding-detail">{f.detail}</div>
                     <div className="finding-rec">{f.recommendation}</div>
@@ -612,7 +637,9 @@ function ProjectConsoleView({ projectKey }: { projectKey: string }) {
                   <div className="finding-title">
                     <span className="mono">{entry.actionType}</span> — {entry.summary}
                   </div>
-                  <span className="badge badge-ok mono">Score {entry.complianceScoreAfter}</span>
+                  <span className={badgeClassForScore(entry.complianceScoreAfter)}>
+                    Score {entry.complianceScoreAfter}
+                  </span>
                 </div>
                 <div className="finding-detail mono" style={{ marginBottom: entry.linkedIssueKeys.length ? 6 : 0 }}>
                   {entry.timestamp} | Actor: {entry.actor}

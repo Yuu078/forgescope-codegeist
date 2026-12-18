@@ -180,4 +180,120 @@ describe('driftEngine', () => {
     expect(criticalVerdict.flags).toContain('Missing:issue-security-level');
     expect(classifyRiskTier(criticalVerdict.score)).toBe('CRITICAL');
   });
+
+  it('produces 96 -> 34 -> 92 score swing across baseline lock, 3 drift issues, and remediation', () => {
+    const simplifiedGrants: PermissionGrant[] = [
+      'CREATE_ISSUES',
+      'DELETE_OWN_COMMENTS',
+      'EDIT_ISSUES',
+      'SET_ISSUE_SECURITY',
+      'TRANSITION_ISSUES',
+    ].map((permission) => ({
+      permission,
+      holderType: 'applicationRole',
+      holderParameter: 'jira-software',
+      holderLabel: 'applicationRole',
+    }));
+
+    const historicalRemediated: JiraIssueSummary = {
+      id: '99',
+      key: 'FSG-1',
+      summary: '[DRIFT-01] Old remediated issue',
+      status: 'To Do',
+      priority: 'High',
+      labels: ['forgescope-drift', 'public-exposure', 'forgescope-remediated'],
+      hasSecurityLevel: false,
+    };
+
+    const lockedBaseline: BaselineSnapshot = {
+      projectKey: 'FSG',
+      savedAt: '2026-12-18T12:00:00.000Z',
+      savedBy: 'admin-1',
+      schemeName: 'FSG: Simplified Permission Scheme',
+      grantsSignature: simplifiedGrants.map(formatGrantSignature).sort(),
+      exposedIssueKeys: [],
+      archivedRemediatedIssueKeys: ['FSG-1'],
+      complianceScore: 96,
+    };
+
+    // 1. Locked baseline -> 96 / 100 (COMPLIANT · BASELINE LOCKED)
+    const afterLock = analyzeProjectSecurity({
+      projectKey: 'FSG',
+      projectName: 'FSG',
+      schemeName: 'FSG: Simplified Permission Scheme',
+      schemeSource: 'permission-scheme-api',
+      grants: simplifiedGrants,
+      roles: [],
+      issues: [historicalRemediated],
+      baseline: lockedBaseline,
+    });
+    expect(afterLock.complianceScore).toBe(96);
+    expect(afterLock.postureLabel).toBe('COMPLIANT · BASELINE LOCKED');
+    expect(afterLock.riskTier).toBe('HARDENED');
+
+    // 2. Seed 3 realistic drift issues -> 34 / 100 (CRITICAL DRIFT)
+    const seeded3: JiraIssueSummary[] = [
+      {
+        id: '201',
+        key: 'FSG-17',
+        summary: '[DRIFT-01] Anonymous Browse & Public Filter Exposure on Project Backlog',
+        status: 'To Do',
+        priority: 'High',
+        labels: ['forgescope-drift', 'public-exposure', 'blast-radius-high'],
+        hasSecurityLevel: false,
+      },
+      {
+        id: '202',
+        key: 'FSG-18',
+        summary: '[DRIFT-02] Broad jira-users Delete & Transition Escalation in Active Scheme',
+        status: 'To Do',
+        priority: 'High',
+        labels: ['forgescope-drift', 'blast-radius-high', 'unrestricted-access'],
+        hasSecurityLevel: false,
+      },
+      {
+        id: '203',
+        key: 'FSG-19',
+        summary: '[DRIFT-03] External Partner Group Access Without Issue Security Level',
+        status: 'To Do',
+        priority: 'High',
+        labels: ['forgescope-drift', 'external-access'],
+        hasSecurityLevel: false,
+      },
+    ];
+
+    const afterSeed = analyzeProjectSecurity({
+      projectKey: 'FSG',
+      projectName: 'FSG',
+      schemeName: 'FSG: Simplified Permission Scheme',
+      schemeSource: 'permission-scheme-api',
+      grants: simplifiedGrants,
+      roles: [],
+      issues: [historicalRemediated, ...seeded3],
+      baseline: lockedBaseline,
+    });
+    expect(afterSeed.complianceScore).toBe(34);
+    expect(afterSeed.postureLabel).toBe('CRITICAL DRIFT');
+    expect(afterSeed.riskTier).toBe('CRITICAL');
+    expect(afterSeed.findings.filter((f) => f.isNewDrift)).toHaveLength(3);
+
+    // 3. Remediate the 3 drift issues -> 92 / 100 (GUARDED & MITIGATED)
+    const remediated3 = seeded3.map((i) => ({
+      ...i,
+      labels: [...i.labels, 'forgescope-remediated', 'forgescope-guarded'],
+    }));
+    const afterRemediate = analyzeProjectSecurity({
+      projectKey: 'FSG',
+      projectName: 'FSG',
+      schemeName: 'FSG: Simplified Permission Scheme',
+      schemeSource: 'permission-scheme-api',
+      grants: simplifiedGrants,
+      roles: [],
+      issues: [historicalRemediated, ...remediated3],
+      baseline: lockedBaseline,
+    });
+    expect(afterRemediate.complianceScore).toBe(92);
+    expect(afterRemediate.postureLabel).toBe('GUARDED & MITIGATED');
+    expect(afterRemediate.riskTier).toBe('HARDENED');
+  });
 });

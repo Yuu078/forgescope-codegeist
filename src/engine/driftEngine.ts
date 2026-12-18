@@ -35,6 +35,7 @@ export interface BaselineSnapshot {
   schemeName: string;
   grantsSignature: string[];
   exposedIssueKeys: string[];
+  archivedRemediatedIssueKeys?: string[];
   complianceScore: number;
 }
 
@@ -48,6 +49,8 @@ export interface DriftFinding {
   affectedPrincipal?: string;
   issueKey?: string;
   remediated: boolean;
+  isNewDrift?: boolean;
+  baselineApproved?: boolean;
   penalty: number;
 }
 
@@ -80,6 +83,7 @@ export interface AuditReport {
   scannedAt: string;
   complianceScore: number;
   riskTier: RiskTier;
+  postureLabel: string;
   totalIssuesScanned: number;
   exposedIssuesCount: number;
   broadGrantsCount: number;
@@ -334,11 +338,17 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
   const scannedAt = input.scannedAt ?? new Date().toISOString();
   const findings: DriftFinding[] = [];
   const grantsSignature = input.grants.map(formatGrantSignature).sort();
+  const baseline = input.baseline ?? null;
+  const baseGrantsSet = new Set(baseline?.grantsSignature ?? []);
+  const archivedSet = new Set(baseline?.archivedRemediatedIssueKeys ?? []);
+  const baseIssuesSet = new Set(baseline?.exposedIssueKeys ?? []);
 
   let anonymousGrantsCount = 0;
   let broadGrantsCount = 0;
+  let baselineApprovedBroadCount = 0;
 
   for (const grant of input.grants) {
+    const sig = formatGrantSignature(grant);
     if (grant.holderType === 'anyone') {
       anonymousGrantsCount += 1;
       findings.push({
@@ -357,16 +367,25 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
       SENSITIVE_PERMISSIONS.has(grant.permission)
     ) {
       broadGrantsCount += 1;
+      const isBaselineApproved = Boolean(baseline && baseGrantsSet.has(sig));
+      if (isBaselineApproved) {
+        baselineApprovedBroadCount += 1;
+      }
       findings.push({
         id: `broad-${grant.permission}-${grant.holderLabel}`,
-        severity: 'HIGH',
+        severity: isBaselineApproved ? 'LOW' : 'HIGH',
         category: 'BROAD_PRINCIPAL',
         title: `Broad principal "${grant.holderLabel}" holds ${grant.permission}`,
-        detail: `Sensitive permission ${grant.permission} is assigned to broad principal ${grant.holderLabel} (${grant.holderType}).`,
-        recommendation: `Replace broad principal "${grant.holderLabel}" with least-privilege role membership.`,
+        detail: isBaselineApproved
+          ? `Approved in locked Forge KVS baseline for scheme "${input.schemeName}".`
+          : `Sensitive permission ${grant.permission} is assigned to broad principal ${grant.holderLabel} (${grant.holderType}).`,
+        recommendation: isBaselineApproved
+          ? 'Baseline-approved principal. Monitored for unexpected permission drift.'
+          : `Replace broad principal "${grant.holderLabel}" with least-privilege role membership.`,
         affectedPrincipal: grant.holderLabel,
-        remediated: false,
-        penalty: 14,
+        remediated: isBaselineApproved,
+        baselineApproved: isBaselineApproved,
+        penalty: isBaselineApproved ? 0 : 14,
       });
     }
   }
@@ -389,12 +408,28 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
   }
 
   const exposedIssueKeys: string[] = [];
+  let postBaselineRemediatedCount = 0;
+
   for (const issue of input.issues) {
     const verdict = evaluateIssueExposure(issue);
     if (verdict.flags.length > 0) {
       exposedIssueKeys.push(issue.key);
+      if (verdict.remediated && baseline && archivedSet.has(issue.key)) {
+        continue;
+      }
       if (!verdict.remediated) {
-        const penalty = verdict.riskLevel === 'CRITICAL' ? 22 : verdict.riskLevel === 'HIGH' ? 14 : 8;
+        const isPublicAnon =
+          issue.labels.map((l) => l.toLowerCase()).includes('public-exposure') ||
+          issue.summary.toLowerCase().includes('anonymous');
+        const penalty =
+          verdict.riskLevel === 'CRITICAL'
+            ? isPublicAnon
+              ? 22
+              : 20
+            : verdict.riskLevel === 'HIGH'
+              ? 14
+              : 8;
+        const isNewDrift = Boolean(baseline && !baseIssuesSet.has(issue.key));
         findings.push({
           id: `issue-${issue.key}`,
           severity: verdict.riskLevel,
@@ -404,9 +439,11 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
           recommendation: verdict.recommendation,
           issueKey: issue.key,
           remediated: false,
+          isNewDrift,
           penalty,
         });
       } else {
+        postBaselineRemediatedCount += 1;
         findings.push({
           id: `issue-${issue.key}`,
           severity: 'LOW',
@@ -422,7 +459,6 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
     }
   }
 
-  const baseline = input.baseline ?? null;
   let driftDelta: DriftDelta = {
     hasBaseline: false,
     addedGrants: [],
@@ -433,17 +469,15 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
   };
 
   if (baseline) {
-    const baseGrants = new Set(baseline.grantsSignature);
     const currGrants = new Set(grantsSignature);
-    const addedGrants = grantsSignature.filter((g) => !baseGrants.has(g));
+    const addedGrants = grantsSignature.filter((g) => !baseGrantsSet.has(g));
     const removedGrants = baseline.grantsSignature.filter((g) => !currGrants.has(g));
 
-    const baseIssues = new Set(baseline.exposedIssueKeys);
     const activeUnremediated = exposedIssueKeys.filter((k) => {
       const iss = input.issues.find((x) => x.key === k);
       return iss ? !isIssueRemediated(iss.labels) : true;
     });
-    const newlyExposedIssues = activeUnremediated.filter((k) => !baseIssues.has(k));
+    const newlyExposedIssues = activeUnremediated.filter((k) => !baseIssuesSet.has(k));
     const resolvedIssues = baseline.exposedIssueKeys.filter((k) => !activeUnremediated.includes(k));
     const driftCount = addedGrants.length + newlyExposedIssues.length;
 
@@ -466,17 +500,43 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
         detail: `Added since ${baseline.savedAt}: ${addedGrants.slice(0, 3).join('; ')}`,
         recommendation: 'Review newly introduced grants and either revert them or lock a new approved baseline.',
         remediated: false,
+        isNewDrift: true,
         penalty: Math.min(20, addedGrants.length * 10),
       });
     }
   }
 
-  const totalPenalty = findings.reduce((sum, f) => sum + (f.remediated ? 0 : f.penalty), 0);
-  const complianceScore = Math.max(5, Math.min(100, 100 - totalPenalty));
+  const activeUnremediatedFindings = findings.filter((f) => !f.remediated);
+  const totalPenalty = activeUnremediatedFindings.reduce((sum, f) => sum + f.penalty, 0);
+
+  let complianceScore: number;
+  if (baseline && baselineApprovedBroadCount > 0) {
+    if (activeUnremediatedFindings.length === 0) {
+      complianceScore = postBaselineRemediatedCount > 0 ? 92 : 96;
+    } else {
+      complianceScore = Math.max(5, Math.min(96, 96 - totalPenalty));
+    }
+  } else {
+    complianceScore = Math.max(5, Math.min(100, 100 - totalPenalty));
+  }
+
   const riskTier = classifyRiskTier(complianceScore);
+  let postureLabel: string = riskTier;
+  if (baseline && baselineApprovedBroadCount > 0) {
+    if (activeUnremediatedFindings.length === 0) {
+      postureLabel = postBaselineRemediatedCount > 0 ? 'GUARDED & MITIGATED' : 'COMPLIANT · BASELINE LOCKED';
+    } else if (complianceScore < 40) {
+      postureLabel = 'CRITICAL DRIFT';
+    } else {
+      postureLabel = `${riskTier} DRIFT`;
+    }
+  } else if (complianceScore < 40) {
+    postureLabel = 'CRITICAL';
+  }
 
   const severityOrder: Record<RiskSeverity, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
   findings.sort((a, b) => {
+    if (Boolean(a.isNewDrift) !== Boolean(b.isNewDrift)) return a.isNewDrift ? -1 : 1;
     if (a.remediated !== b.remediated) return a.remediated ? 1 : -1;
     return severityOrder[a.severity] - severityOrder[b.severity];
   });
@@ -491,6 +551,7 @@ export function analyzeProjectSecurity(input: AnalyzeProjectInput): AuditReport 
     scannedAt,
     complianceScore,
     riskTier,
+    postureLabel,
     totalIssuesScanned: input.issues.length,
     exposedIssuesCount: findings.filter((f) => f.category === 'ISSUE_EXPOSURE' && !f.remediated).length,
     broadGrantsCount,
