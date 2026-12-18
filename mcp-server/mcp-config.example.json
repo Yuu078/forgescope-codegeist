@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "atlassian-remote-mcp": {
+      "url": "https://mcp.atlassian.com/v1/mcp"
+    },
+    "forgescope-guard": {
+      "command": "node",
+      "args": ["./mcp-server/dist/index.js"],
+      "env": {
+        "FORGESCOPE_WEBTRIGGER_URL": "https://your-forge-webtrigger-url.atlassian-dev.net",
+        "FORGESCOPE_MCP_TOKEN": "replace-with-token-from-forgescope-ui"
+      }
+    }
+  }
+}

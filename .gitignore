@@ -1,0 +1,24 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Playwright authenticated persistent profile
+.pw_auth_profile/
+
+# Dependencies and build outputs
+node_modules/
+static/ui/build/
+mcp-server/dist/
+dist/
+coverage/
+.turbo/
+
+# Scratch / video / logs
+_video_work/
+*.log
+*.mp4
+*.webm
+*.mp3
+*.m4a
+DISTRIBUTION_PAGE_PROOF.png

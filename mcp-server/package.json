@@ -1,0 +1,20 @@
+{
+  "name": "forgescope-mcp-server",
+  "version": "1.0.0",
+  "description": "Model Context Protocol companion server for ForgeScope Guard Jira Cloud Sentinel",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.11.0",
+    "forgescope-guard": "file:..",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.2"
+  }
+}

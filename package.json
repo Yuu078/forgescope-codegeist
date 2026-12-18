@@ -1,0 +1,26 @@
+{
+  "name": "forgescope-guard",
+  "version": "1.0.0",
+  "description": "ForgeScope Guard — Jira Permission Drift, Public Exposure & Blast-Radius Sentinel built on Atlassian Forge, Rovo, and MCP.",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "build:ui": "npm --prefix static/ui run build",
+    "build:mcp": "npm --prefix mcp-server run build",
+    "build": "npm run build:ui && npm run build:mcp",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^6.1.0",
+    "@forge/kvs": "^1.0.3",
+    "@forge/resolver": "^1.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
